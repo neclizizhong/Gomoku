@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="zh">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Gomoku Online</title>
+  <style>
+    body{font-family:system-ui,-apple-system,Segoe UI,Roboto;display:flex;gap:24px;margin:0;padding:24px;background:#f6f7fb}
+    #left{display:flex;flex-direction:column;gap:12px}
+    #board{background:#e0c28a;border:8px solid #764c24;border-radius:12px;cursor:pointer}
+    .panel{background:#fff;border-radius:12px;box-shadow:0 6px 20px rgba(0,0,0,.07);padding:16px;min-width:280px}
+    .row{display:flex;gap:8px;align-items:center}
+    button,input{padding:8px 12px;border-radius:10px;border:1px solid #ddd}
+    button{cursor:pointer}
+    #log{height:200px;overflow:auto;background:#fafafa;border:1px solid #eee;border-radius:8px;padding:8px}
+    .tag{display:inline-block;padding:2px 8px;border-radius:12px;border:1px solid #ddd;background:#fff}
+    .dot{display:inline-block;width:12px;height:12px;border-radius:50%}
+  </style>
+</head>
+<body>
+  <div id="left">
+    <canvas id="board" width="600" height="600"></canvas>
+    <div class="panel">
+      <div class="row" style="gap:12px;flex-wrap:wrap">
+        <input id="room" placeholder="房间码(字母数字)" maxlength="12"/>
+        <input id="name" placeholder="你的昵称" maxlength="20"/>
+        <button id="join">加入</button>
+        <button id="reset">重开</button>
+        <button id="undo">悔棋</button>
+        <button id="resign">认输</button>
+      </div>
+      <div style="margin-top:10px;display:flex;gap:12px;flex-wrap:wrap">
+        <span id="turnTag" class="tag"></span>
+        <span id="seatTag" class="tag"></span>
+        <span id="winnerTag" class="tag"></span>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel" style="flex:1">
+    <div style="font-weight:600;margin-bottom:8px">聊天室</div>
+    <div id="log"></div>
+    <div class="row" style="margin-top:8px">
+      <input id="msg" placeholder="输入消息..."/>
+      <button id="send">发送</button>
+    </div>
+    <div style="opacity:.7;margin-top:12px;font-size:12px">
+      黑: <span class="dot" style="background:#111"></span> 白: <span class="dot" style="background:#fff;border:1px solid #111"></span>
+    </div>
+  </div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script>
+    const SIZE = 15;
+    const canvas = document.getElementById('board');
+    const ctx = canvas.getContext('2d');
+    const cell = canvas.width / (SIZE + 1);
+
+    let state = { board: Array.from({length:SIZE},()=>Array(SIZE).fill(0)), turn:1, winner:0, historyLen:0, players:[] };
+
+    // --- 画棋盘
+    function draw() {
+      ctx.clearRect(0,0,canvas.width,canvas.height);
+      ctx.fillStyle = '#e0c28a';
+      ctx.fillRect(0,0,canvas.width,canvas.height);
+
+      ctx.strokeStyle = '#333';
+      ctx.lineWidth = 1;
+      for (let i=1;i<=SIZE;i++) {
+        const p = i*cell;
+        ctx.beginPath(); ctx.moveTo(cell, p); ctx.lineTo(SIZE*cell, p); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(p, cell); ctx.lineTo(p, SIZE*cell); ctx.stroke();
+      }
+
+      for (let y=0;y<SIZE;y++) for (let x=0;x<SIZE;x++) {
+        const c = state.board[y][x];
+        if (!c) continue;
+        drawStone(x,y,c===1?'black':'white');
+      }
+
+      const stars = [[3,3],[7,7],[11,11],[3,11],[11,3]];
+      ctx.fillStyle = '#333';
+      for (const [sx,sy] of stars) { ctx.beginPath(); ctx.arc(sx*cell, sy*cell, 3, 0, Math.PI*2); ctx.fill(); }
+
+      document.getElementById('turnTag').textContent = state.winner? '对局结束' : (state.turn===1? '轮到：黑' : '轮到：白');
+      document.getElementById('seatTag').textContent = '你已加入房间';
+      document.getElementById('winnerTag').textContent = state.winner? (state.winner===1?'胜者：黑':'胜者：白') : '';
+    }
+
+    function drawStone(x,y,color) {
+      const cx = (x+1)*cell, cy = (y+1)*cell, r = cell*0.42;
+      const grd = ctx.createRadialGradient(cx-r*0.3, cy-r*0.3, r*0.1, cx, cy, r);
+      if (color==='black') { grd.addColorStop(0,'#666'); grd.addColorStop(1,'#111'); }
+      else { grd.addColorStop(0,'#fff'); grd.addColorStop(1,'#ccc'); }
+      ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI*2); ctx.fillStyle = grd; ctx.fill();
+      ctx.strokeStyle = '#000'; ctx.lineWidth = 1; ctx.stroke();
+    }
+
+    function xyFromEvent(e){
+      const rect = canvas.getBoundingClientRect();
+      const x = Math.round((e.clientX - rect.left)/cell - 1);
+      const y = Math.round((e.clientY - rect.top)/cell - 1);
+      return {x,y};
+    }
+
+    const socket = io();
+
+    socket.on('state', (s)=>{ state = s; draw(); });
+    socket.on('chat', ({name,text})=>{ log(name, text); });
+
+    canvas.addEventListener('click', (e)=>{
+      const {x,y} = xyFromEvent(e);
+      if (x<0||x>=SIZE||y<0||y>=SIZE) return;
+      socket.emit('place',{x,y});
+    });
+
+    document.getElementById('join').onclick = ()=>{
+      const room = document.getElementById('room').value.trim() || 'demo';
+      const name = document.getElementById('name').value.trim() || 'Guest';
+      socket.emit('join',{roomCode: room, name});
+      log('系统', `已加入房间 ${room}`);
+    };
+
+    document.getElementById('undo').onclick = ()=> socket.emit('undo');
+    document.getElementById('reset').onclick = ()=> socket.emit('reset');
+    document.getElementById('resign').onclick = ()=> socket.emit('resign');
+    document.getElementById('send').onclick = sendMsg;
+    document.getElementById('msg').addEventListener('keydown', e=>{ if(e.key==='Enter') sendMsg(); });
+
+    function sendMsg(){
+      const m = document.getElementById('msg');
+      const text = m.value.trim();
+      if (text) socket.emit('chat', text);
+      m.value='';
+    }
+
+    function log(who, text){
+      const div = document.getElementById('log');
+      const p = document.createElement('div');
+      p.innerHTML = `<b>${escapeHtml(who)}:</b> ${escapeHtml(text)}`;
+      div.appendChild(p); div.scrollTop = div.scrollHeight;
+    }
+
+    function escapeHtml(str){
+      return String(str).replace(/[&<>\"']/g, s=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[s]));
+    }
+
+    draw();
+  </script>
+</body>
+</html>
